@@ -59,6 +59,7 @@ button:focus-visible{outline:3px solid var(--acento);outline-offset:2px}
   font-size:.85rem;line-height:1.6;color:var(--suave)}
 #ayuda summary{cursor:pointer;color:var(--texto);font-weight:600}
 #ayuda p{margin:8px 0 0}
+#aviso{width:var(--lado);margin:0;font-size:.78rem;color:var(--suave);text-align:center}
 #coronacion,#fin{position:fixed;inset:0;background:rgba(10,20,30,.7);display:flex;align-items:center;
   justify-content:center;z-index:10;padding:16px}
 #coronacion .caja,#fin .caja{background:var(--panel);border-radius:12px;padding:18px;text-align:center;max-width:360px;width:100%}
@@ -120,11 +121,12 @@ button:focus-visible{outline:3px solid var(--acento);outline-offset:2px}
   <button id="sonido">Silenciar</button>
 </div>
 <div id="jugadas"></div>
+<p id="aviso">Las partidas terminadas se guardan de forma anónima (solo las jugadas y el resultado) para mejorar el bot.</p>
 
 <details id="ayuda">
   <summary>Cómo se juega y detalles</summary>
   <p>Tocá una pieza y después la casilla de destino. Los puntitos marcan las jugadas legales; el círculo marca una captura. Si tu peón llega al final, elegís la pieza para coronar.</p>
-  <p><b>Modo contra la compu:</b> el reloj de la compu también corre mientras piensa, igual que en una partida real. Si querés más margen, elegí 10 minutos.</p>
+  <p><b>Reloj:</b> empieza a correr cuando cada jugador hizo su primera jugada. En el modo contra la compu, el reloj de la compu también corre mientras piensa. Si querés más margen, elegí 10 minutos.</p>
   <p><b>Deshacer</b> no devuelve tiempo al reloj. <b>Nueva partida</b> reinicia todo con el tiempo elegido arriba.</p>
   <p>El sonido se activa con el primer clic. Podés silenciarlo con el botón.</p>
 </details>
@@ -272,6 +274,7 @@ function detenerReloj(){
 function iniciarReloj(){
   detenerReloj();
   if(juego.game_over() || tiempoAgotado) return;
+  if(juego.history().length < 2) return; // el reloj arranca cuando cada jugador hizo su primera jugada
   ultimoTick = Date.now();
   intervaloReloj = setInterval(function(){
     const ahora = Date.now();
@@ -480,6 +483,7 @@ function actualizar(){
     cancelarBot();
     cerrarCoronacion();
     if(!finMostrado) sonar("fin");
+    guardarPartida();
     mostrarFin();
   }
 }
@@ -530,6 +534,53 @@ document.getElementById("cancelarCorona").onclick = function(){
   dibujar();
 };
 
+// --- Guardado anónimo de partidas (Supabase) ---
+const SUPABASE_URL = "https://idlloyojxvnpriyjejgo.supabase.co";
+const SUPABASE_KEY = "sb_publishable_MRSohADWV2yNDbBoqVLkKg_hdSdMexH"; // clave pública: solo permite guardar partidas
+let partidaGuardada = false;
+
+function resultadoYMotivo(){
+  if(tiempoAgotado) return {resultado: tiempoAgotado === "w" ? "negras" : "blancas", motivo: "tiempo"};
+  if(juego.in_checkmate()) return {resultado: juego.turn() === "w" ? "negras" : "blancas", motivo: "jaque mate"};
+  if(juego.in_stalemate()) return {resultado: "tablas", motivo: "rey ahogado"};
+  if(juego.in_threefold_repetition()) return {resultado: "tablas", motivo: "repeticion"};
+  if(juego.insufficient_material()) return {resultado: "tablas", motivo: "material insuficiente"};
+  return {resultado: "tablas", motivo: "tablas"};
+}
+
+function guardarPartida(){
+  if(partidaGuardada || !SUPABASE_URL || !SUPABASE_KEY) return;
+  const jugadas = juego.history().length;
+  if(jugadas < 2) return;
+  partidaGuardada = true;
+  const rm = resultadoYMotivo();
+  const datos = {
+    modo: modo,
+    nivel: modo === "bot" ? parseInt(nivel, 10) : null,
+    color_humano: modo === "bot" ? colorHumano : null,
+    minutos: Math.round(TIEMPO_INICIAL / 60000),
+    resultado: rm.resultado,
+    motivo: rm.motivo,
+    jugadas: jugadas,
+    pgn: juego.pgn()
+  };
+  try{
+    const cabeceras = {
+      "apikey": SUPABASE_KEY,
+      "Content-Type": "application/json",
+      "Prefer": "return=minimal"
+    };
+    // Las claves nuevas (sb_publishable_...) van solo en "apikey"; las viejas (JWT) también en Authorization.
+    if(SUPABASE_KEY.indexOf("sb_") !== 0) cabeceras["Authorization"] = "Bearer " + SUPABASE_KEY;
+    fetch(SUPABASE_URL + "/rest/v1/partidas", {
+      method: "POST",
+      headers: cabeceras,
+      body: JSON.stringify(datos),
+      keepalive: true
+    }).catch(function(){});
+  } catch(e){}
+}
+
 // --- Fin de la partida ---
 let finMostrado = false;
 
@@ -562,6 +613,7 @@ function nuevaPartida(){
   cerrarCoronacion();
   cerrarFin();
   finMostrado = false;
+  partidaGuardada = false;
   cancelarBot();
   modo = document.getElementById("modo").value;
   nivel = document.getElementById("nivel").value;
